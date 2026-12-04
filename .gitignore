@@ -1,8 +1,10 @@
 # Локальные файлы окружения: создаются tripgoctl, у каждого свои
 .env
+.env.docker
 .tripgo/
 
-# Сборка
+# Сборка и профилирование
 bin/
+coverage.out
 
 .DS_Store
