@@ -58,7 +58,6 @@ func TestIdempotency(t *testing.T) {
 		t.Fatalf("failed to decode trip response: %v", err)
 	}
 
-	// 2. Повторный запрос с тем же ключом и тем же телом -> 200 OK и та же поездка
 	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/trips", bytes.NewReader(bodyBytes))
 	req2.Header.Set("Content-Type", "application/json")
 	req2.Header.Set("Idempotency-Key", idempotencyKey)

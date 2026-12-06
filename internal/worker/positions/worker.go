@@ -56,7 +56,6 @@ func (p *Pool) begin(ctx context.Context, task *job) bool {
 	defer p.mu.Unlock()
 
 	p.metrics.queued.Record(ctx, int64(len(p.jobs)))
-	// Match the exact queued job so a stale channel entry cannot revive on a later tick.
 	if p.pending[task.trip.TripID] != task {
 		return false
 	}

@@ -137,7 +137,7 @@ func TestScannerDeduplicatesCancelsAndDropsWithoutBlocking(t *testing.T) {
 
 	f.tick(t)
 	f.tick(t)
-	f.tick(t) // The scanner accepted another tick with the worker and queue still busy.
+	f.tick(t)
 	m := f.collect(t)
 	require.Equal(t, map[string]int64{"queued": 3, "duplicate": 3, "dropped": 1}, resultCounts(m["tripgo.stale_checks"]))
 	require.EqualValues(t, 2, m["tripgo.position_requests.queue.size"].(metricdata.Gauge[int64]).DataPoints[0].Value)
@@ -181,7 +181,7 @@ func TestPoolDrainsWithFixedWorkersAfterScannerCancellation(t *testing.T) {
 	defer cancel()
 	f.pool.Start(ctx)
 	f.tick(t)
-	f.tick(t) // All jobs from the first scan have been offered to the channel.
+	f.tick(t)
 	for range workers {
 		select {
 		case <-started:

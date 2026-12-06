@@ -66,43 +66,19 @@ func computeRequestHash(in CreateTripInput) string {
 }
 
 func (uc *Usecase) Execute(ctx context.Context, in CreateTripInput) (*model.Trip, bool, error) {
-	now := time.Now().UTC()
-	trip := &model.Trip{
-		ID:         uuid.New(),
-		UserID:     in.UserID,
-		DriverID:   in.DriverID,
-		StartPoint: in.StartPoint,
-		EndPoint:   in.EndPoint,
-		Price:      in.Price,
-		Status:     model.StatusActive,
-		StartedAt:  now,
-		FinishedAt: nil,
-	}
-
-	if err := trip.Validate(); err != nil {
+	trip, err := newTrip(in)
+	if err != nil {
 		return nil, false, err
 	}
+	now := trip.StartedAt
 
 	if in.IdempotencyKey == nil {
-		err := uc.txManager.Do(ctx, func(txCtx context.Context) error {
-			if err := uc.tripRepo.CreateTrip(txCtx, trip); err != nil {
-				return err
-			}
-			if err := uc.histRepo.AddStatusHistory(txCtx, trip.ID, nil, string(model.StatusActive), nil, now); err != nil {
-				return fmt.Errorf("add status history: %w", err)
-			}
-			return nil
-		})
-		if err != nil {
+		if err := uc.txManager.Do(ctx, func(txCtx context.Context) error {
+			return uc.saveTrip(txCtx, trip)
+		}); err != nil {
 			return nil, false, err
 		}
-
-		if uc.metrics != nil {
-			uc.metrics.IncTripsCreated(ctx)
-		}
-		if uc.logger != nil {
-			uc.logger.InfoContext(ctx, "trip created", slog.String("trip_id", trip.ID.String()))
-		}
+		uc.recordCreation(ctx, trip)
 		return trip, false, nil
 	}
 
@@ -112,7 +88,7 @@ func (uc *Usecase) Execute(ctx context.Context, in CreateTripInput) (*model.Trip
 		isReplay bool
 	)
 
-	err := uc.txManager.Do(ctx, func(txCtx context.Context) error {
+	err = uc.txManager.Do(ctx, func(txCtx context.Context) error {
 		if err := uc.idempRepo.LockIdempotencyKey(txCtx, *in.IdempotencyKey); err != nil {
 			return fmt.Errorf("lock idempotency key: %w", err)
 		}
@@ -135,12 +111,8 @@ func (uc *Usecase) Execute(ctx context.Context, in CreateTripInput) (*model.Trip
 			return domain.ErrIdempotencyConflict
 		}
 
-		if err := uc.tripRepo.CreateTrip(txCtx, trip); err != nil {
+		if err := uc.saveTrip(txCtx, trip); err != nil {
 			return err
-		}
-
-		if err := uc.histRepo.AddStatusHistory(txCtx, trip.ID, nil, string(model.StatusActive), nil, now); err != nil {
-			return fmt.Errorf("add status history: %w", err)
 		}
 
 		newRec := &model.IdempotencyRecord{
@@ -163,13 +135,38 @@ func (uc *Usecase) Execute(ctx context.Context, in CreateTripInput) (*model.Trip
 	}
 
 	if !isReplay {
-		if uc.metrics != nil {
-			uc.metrics.IncTripsCreated(ctx)
-		}
-		if uc.logger != nil {
-			uc.logger.InfoContext(ctx, "trip created", slog.String("trip_id", resTrip.ID.String()))
-		}
+		uc.recordCreation(ctx, resTrip)
 	}
-
 	return resTrip, isReplay, nil
+}
+
+func newTrip(in CreateTripInput) (*model.Trip, error) {
+	trip := &model.Trip{
+		ID: uuid.New(), UserID: in.UserID, DriverID: in.DriverID,
+		StartPoint: in.StartPoint, EndPoint: in.EndPoint, Price: in.Price,
+		Status: model.StatusActive, StartedAt: time.Now().UTC(),
+	}
+	if err := trip.Validate(); err != nil {
+		return nil, err
+	}
+	return trip, nil
+}
+
+func (uc *Usecase) saveTrip(ctx context.Context, trip *model.Trip) error {
+	if err := uc.tripRepo.CreateTrip(ctx, trip); err != nil {
+		return err
+	}
+	if err := uc.histRepo.AddStatusHistory(ctx, trip.ID, nil, string(model.StatusActive), nil, trip.StartedAt); err != nil {
+		return fmt.Errorf("add status history: %w", err)
+	}
+	return nil
+}
+
+func (uc *Usecase) recordCreation(ctx context.Context, trip *model.Trip) {
+	if uc.metrics != nil {
+		uc.metrics.IncTripsCreated(ctx)
+	}
+	if uc.logger != nil {
+		uc.logger.InfoContext(ctx, "trip created", slog.String("trip_id", trip.ID.String()))
+	}
 }

@@ -71,10 +71,8 @@ func New(repo tripRepository, push pushGateway, cfg Config, logger *slog.Logger,
 	}, nil
 }
 
-// Start is called once during service startup, before serving HTTP requests.
 func (p *Pool) Start(ctx context.Context) {
 	scanCtx, stopScanner := context.WithCancel(ctx)
-	// A stopped scanner leaves its queued work to the workers.
 	workCtx, stopWorkers := context.WithCancel(context.WithoutCancel(ctx))
 	p.stopScanner, p.stopWorkers = stopScanner, stopWorkers
 	p.done = make(chan struct{})

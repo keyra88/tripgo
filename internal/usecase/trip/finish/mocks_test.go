@@ -148,6 +148,42 @@ func (mr *MocktxManagerMockRecorder) Do(ctx, fn any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Do", reflect.TypeOf((*MocktxManager)(nil).Do), ctx, fn)
 }
 
+// MockpositionChecks is a mock of positionChecks interface.
+type MockpositionChecks struct {
+	ctrl     *gomock.Controller
+	recorder *MockpositionChecksMockRecorder
+	isgomock struct{}
+}
+
+// MockpositionChecksMockRecorder is the mock recorder for MockpositionChecks.
+type MockpositionChecksMockRecorder struct {
+	mock *MockpositionChecks
+}
+
+// NewMockpositionChecks creates a new mock instance.
+func NewMockpositionChecks(ctrl *gomock.Controller) *MockpositionChecks {
+	mock := &MockpositionChecks{ctrl: ctrl}
+	mock.recorder = &MockpositionChecksMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockpositionChecks) EXPECT() *MockpositionChecksMockRecorder {
+	return m.recorder
+}
+
+// Cancel mocks base method.
+func (m *MockpositionChecks) Cancel(id uuid.UUID) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "Cancel", id)
+}
+
+// Cancel indicates an expected call of Cancel.
+func (mr *MockpositionChecksMockRecorder) Cancel(id any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Cancel", reflect.TypeOf((*MockpositionChecks)(nil).Cancel), id)
+}
+
 // MockmetricsRecorder is a mock of metricsRecorder interface.
 type MockmetricsRecorder struct {
 	ctrl     *gomock.Controller
