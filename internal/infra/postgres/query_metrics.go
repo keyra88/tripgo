@@ -17,7 +17,6 @@ type (
 	queryErrorTypeKey struct{}
 )
 
-// WithCollection associates a query with its SQL table name.
 func WithCollection(ctx context.Context, collection string) context.Context {
 	if collection == "" {
 		return ctx
@@ -82,7 +81,6 @@ type queryDuration struct {
 }
 
 func (h queryDuration) Record(ctx context.Context, value float64, opts ...metric.RecordOption) {
-	// Extend the otelpgx histogram so each operation is still recorded once.
 	attrs := make([]attribute.KeyValue, 0, 2)
 	if collection, ok := ctx.Value(collectionKey{}).(string); ok {
 		attrs = append(attrs, attribute.String("db.collection.name", collection))

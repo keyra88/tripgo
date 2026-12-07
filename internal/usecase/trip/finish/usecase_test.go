@@ -44,22 +44,31 @@ func TestFinishUsecase_Execute(t *testing.T) {
 		tripRepo := NewMocktripRepository(ctrl)
 		histRepo := NewMockhistoryRepository(ctrl)
 		txMgr := NewMocktxManager(ctrl)
+		checks := NewMockpositionChecks(ctrl)
 		metrics := NewMockmetricsRecorder(ctrl)
 
 		tripCopy := *activeTrip
 		tripRepo.EXPECT().GetTripByID(gomock.Any(), tripID).Return(&tripCopy, nil)
 
+		committed := false
 		txMgr.EXPECT().Do(gomock.Any(), gomock.Any()).DoAndReturn(
 			func(ctx context.Context, fn func(context.Context) error) error {
-				return fn(ctx)
+				err := fn(ctx)
+				committed = err == nil
+				return err
 			},
 		)
+		checks.EXPECT().Cancel(tripID).Do(func(uuid.UUID) {
+			if !committed {
+				t.Error("position request cancelled before commit")
+			}
+		})
 
 		tripRepo.EXPECT().UpdateTrip(gomock.Any(), gomock.Any()).Return(nil)
 		histRepo.EXPECT().AddStatusHistory(gomock.Any(), tripID, gomock.Any(), string(model.StatusCompleted), nil, gomock.Any()).Return(nil)
 		metrics.EXPECT().IncTripsCompleted(gomock.Any())
 
-		uc := finish.New(tripRepo, histRepo, txMgr, metrics, nil)
+		uc := finish.New(tripRepo, histRepo, txMgr, checks, metrics, nil)
 		res, err := uc.Execute(context.Background(), tripID)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -79,11 +88,12 @@ func TestFinishUsecase_Execute(t *testing.T) {
 		tripRepo := NewMocktripRepository(ctrl)
 		histRepo := NewMockhistoryRepository(ctrl)
 		txMgr := NewMocktxManager(ctrl)
+		checks := NewMockpositionChecks(ctrl)
 
 		tripCopy := *completedTrip
 		tripRepo.EXPECT().GetTripByID(gomock.Any(), tripID).Return(&tripCopy, nil)
 
-		uc := finish.New(tripRepo, histRepo, txMgr, nil, nil)
+		uc := finish.New(tripRepo, histRepo, txMgr, checks, nil, nil)
 		_, err := uc.Execute(context.Background(), tripID)
 
 		if !errors.Is(err, domain.ErrTripCompleted) {
@@ -98,10 +108,11 @@ func TestFinishUsecase_Execute(t *testing.T) {
 		tripRepo := NewMocktripRepository(ctrl)
 		histRepo := NewMockhistoryRepository(ctrl)
 		txMgr := NewMocktxManager(ctrl)
+		checks := NewMockpositionChecks(ctrl)
 
 		tripRepo.EXPECT().GetTripByID(gomock.Any(), tripID).Return(nil, domain.ErrTripNotFound)
 
-		uc := finish.New(tripRepo, histRepo, txMgr, nil, nil)
+		uc := finish.New(tripRepo, histRepo, txMgr, checks, nil, nil)
 		_, err := uc.Execute(context.Background(), tripID)
 
 		if !errors.Is(err, domain.ErrTripNotFound) {
@@ -116,8 +127,9 @@ func TestFinishUsecase_Execute(t *testing.T) {
 		tripRepo := NewMocktripRepository(ctrl)
 		histRepo := NewMockhistoryRepository(ctrl)
 		txMgr := NewMocktxManager(ctrl)
+		checks := NewMockpositionChecks(ctrl)
 
-		uc := finish.New(tripRepo, histRepo, txMgr, nil, nil)
+		uc := finish.New(tripRepo, histRepo, txMgr, checks, nil, nil)
 		_, err := uc.Execute(context.Background(), uuid.Nil)
 
 		if !errors.Is(err, domain.ErrInvalidRequest) {
@@ -125,21 +137,31 @@ func TestFinishUsecase_Execute(t *testing.T) {
 		}
 	})
 
-	t.Run("transaction error propagates", func(t *testing.T) {
+	t.Run("failed commit preserves pending request", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
 
 		tripRepo := NewMocktripRepository(ctrl)
 		histRepo := NewMockhistoryRepository(ctrl)
 		txMgr := NewMocktxManager(ctrl)
+		checks := NewMockpositionChecks(ctrl)
 
 		tripCopy := *activeTrip
 		tripRepo.EXPECT().GetTripByID(gomock.Any(), tripID).Return(&tripCopy, nil)
 
-		txErr := errors.New("tx failed")
-		txMgr.EXPECT().Do(gomock.Any(), gomock.Any()).Return(txErr)
+		txErr := errors.New("commit failed")
+		tripRepo.EXPECT().UpdateTrip(gomock.Any(), gomock.Any()).Return(nil)
+		histRepo.EXPECT().AddStatusHistory(gomock.Any(), tripID, gomock.Any(), string(model.StatusCompleted), nil, gomock.Any()).Return(nil)
+		txMgr.EXPECT().Do(gomock.Any(), gomock.Any()).DoAndReturn(
+			func(ctx context.Context, fn func(context.Context) error) error {
+				if err := fn(ctx); err != nil {
+					return err
+				}
+				return txErr
+			},
+		)
 
-		uc := finish.New(tripRepo, histRepo, txMgr, nil, nil)
+		uc := finish.New(tripRepo, histRepo, txMgr, checks, nil, nil)
 		_, err := uc.Execute(context.Background(), tripID)
 
 		if !errors.Is(err, txErr) {

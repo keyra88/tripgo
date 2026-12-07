@@ -33,7 +33,6 @@ func (uc *Usecase) Execute(ctx context.Context, input model.Position) (*model.Po
 
 	var saved *model.Position
 	err := uc.txManager.Do(ctx, func(txCtx context.Context) error {
-		// Updating the active trip first serializes the write with trip completion.
 		if err := uc.repo.UpdateLastPositionAt(txCtx, input.TripID, input.RecordedAt); err != nil {
 			return err
 		}

@@ -24,6 +24,10 @@ type (
 		Do(ctx context.Context, fn func(ctx context.Context) error) error
 	}
 
+	positionChecks interface {
+		Cancel(id uuid.UUID)
+	}
+
 	metricsRecorder interface {
 		IncTripsCompleted(ctx context.Context)
 	}

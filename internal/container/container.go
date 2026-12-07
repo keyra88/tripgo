@@ -2,7 +2,6 @@ package container
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -17,6 +16,8 @@ import (
 	"github.com/keyra88/tripgo/internal/config"
 	domain "github.com/keyra88/tripgo/internal/domain/trip"
 	"github.com/keyra88/tripgo/internal/gateway/push"
+	tripgrpc "github.com/keyra88/tripgo/internal/grpc/trip"
+	"github.com/keyra88/tripgo/internal/grpc/trip/watchpositions"
 	"github.com/keyra88/tripgo/internal/http/domainerror"
 	"github.com/keyra88/tripgo/internal/http/middleware"
 	triphttp "github.com/keyra88/tripgo/internal/http/trip"
@@ -34,16 +35,20 @@ import (
 	finishuc "github.com/keyra88/tripgo/internal/usecase/trip/finish"
 	getuc "github.com/keyra88/tripgo/internal/usecase/trip/get"
 	listpositionsuc "github.com/keyra88/tripgo/internal/usecase/trip/listpositions"
+	"github.com/keyra88/tripgo/internal/usecase/trip/positionstream"
 	"github.com/keyra88/tripgo/internal/worker/positions"
 )
 
 type Container struct {
-	Server         *http.Server
-	Pool           *pgxpool.Pool
-	Logger         *slog.Logger
-	telemetry      *telemetry.Telemetry
-	positionChecks *positions.Pool
-	push           *push.Gateway
+	Server          *http.Server
+	Pool            *pgxpool.Pool
+	Logger          *slog.Logger
+	telemetry       *telemetry.Telemetry
+	positionChecks  *positions.Pool
+	positionStreams *positionstream.Hub
+	push            *push.Gateway
+	grpc            *grpcServer
+	broker          *broker
 }
 
 type tripsCreatedRecorder struct {
@@ -74,35 +79,50 @@ func (r *positionsSavedRecorder) IncPositionsSaved(ctx context.Context) {
 	r.counter.Add(ctx, 1)
 }
 
-func New(ctx context.Context, cfg *config.Config) (*Container, error) {
+func New(ctx context.Context, cfg *config.Config) (_ *Container, err error) {
 	tel, err := telemetry.Setup(ctx, "trip-service", cfg.ServiceVersion, cfg.LogLevel)
 	if err != nil {
 		return nil, fmt.Errorf("setup telemetry: %w", err)
 	}
 
+	c := &Container{telemetry: tel, Logger: tel.Logger}
+	defer func() {
+		if err != nil {
+			_ = c.close(ctx)
+		}
+	}()
+
 	pool, err := postgres.NewPool(ctx, cfg)
 	if err != nil {
-		_ = tel.Shutdown(ctx)
 		return nil, fmt.Errorf("connect to database: %w", err)
+	}
+	c.Pool = pool
+	meter := otel.Meter("tripgo")
+	transportMetrics, err := telemetry.NewTransportMetrics(meter)
+	if err != nil {
+		return nil, fmt.Errorf("set up transport metrics: %w", err)
 	}
 
 	txMgr := transaction.New(pool, cfg.DBQueryTimeout)
 	repo := repotrip.New(pool, cfg.DBQueryTimeout)
 
-	pushGateway := push.New(cfg.PushHTTPURL, cfg.PushRequestTimeout)
+	pushGateway, err := push.New(cfg.PushGRPCAddr, cfg.PushRequestTimeout, transportMetrics.RPCClientDuration)
+	if err != nil {
+		return nil, err
+	}
+	c.push = pushGateway
 	positionChecks, err := positions.New(repo, pushGateway, positions.Config{
 		CheckInterval: cfg.PositionCheckInterval,
 		StaleAfter:    cfg.PositionStaleAfter,
 		Workers:       cfg.PositionWorkers,
 		QueueSize:     cfg.PositionQueueSize,
 		PushTimeout:   cfg.PushRequestTimeout,
-	}, tel.Logger, otel.Meter("tripgo"))
+	}, tel.Logger, meter)
 	if err != nil {
-		pushGateway.Close()
-		pool.Close()
-		_ = tel.Shutdown(ctx)
 		return nil, fmt.Errorf("create position worker pool: %w", err)
 	}
+
+	c.positionChecks = positionChecks
 
 	_, _ = tel.RegisterActiveTripsCallback(repo.CountActiveTrips)
 
@@ -112,15 +132,29 @@ func New(ctx context.Context, cfg *config.Config) (*Container, error) {
 	positionsRec := &positionsSavedRecorder{counter: tel.Metrics.PositionsSaved}
 
 	createUC := createuc.New(repo, repo, repo, txMgr, createdRec, tel.Logger)
+	commandUC := createuc.NewCommand(createUC, repo)
+	c.broker, err = newBroker(cfg.Kafka, meter, transportMetrics, commandUC, tel.Logger)
+	if err != nil {
+		return nil, err
+	}
 	getUC := getuc.New(repo, tel.Logger)
-	finishUC := finishuc.New(repo, repo, txMgr, completedRec, tel.Logger)
+	c.positionStreams = positionstream.New(cfg.WatchPositionsBufferSize)
+	finishUC := finishuc.New(repo, repo, txMgr, positionChecks, completedRec, tel.Logger)
+	finishTrip := finishuc.WithPublisher(c.positionStreams.WithFinishedTrips(finishUC.Execute), c.broker.events)
 	addPositionUC := addpositionuc.New(repo, txMgr, positionChecks, positionsRec, time.Now)
+	addPosition := c.positionStreams.WithSavedPositions(addPositionUC.Execute)
 	listPositionsUC := listpositionsuc.New(repo)
+
+	c.grpc = newGRPCServer(cfg.GRPCAddr, tripgrpc.Usecases{
+		Create: createUC.Execute, Get: getUC.Execute, Finish: finishTrip.Execute,
+		AddPosition: addPosition.Execute, ListPositions: listPositionsUC.Execute,
+		WatchPositions: watchpositions.New(c.positionStreams, getUC.Execute, cfg.WatchPositionsDrainTimeout),
+	}, transportMetrics.RPCServerDuration, tel.Logger)
 
 	createH := createhttp.New(createUC, tel.Logger)
 	getH := gethttp.New(getUC, cfg.DBQueryTimeout, tel.Logger)
-	finishH := finishhttp.New(finishUC, tel.Logger)
-	addPositionH := addpositionhttp.New(addPositionUC, tel.Logger)
+	finishH := finishhttp.New(finishTrip, tel.Logger)
+	addPositionH := addpositionhttp.New(addPosition, tel.Logger)
 	listPositionsH := listpositionshttp.New(listPositionsUC, tel.Logger)
 	serverH := triphttp.NewServer(createH, getH, finishH, addPositionH, listPositionsH, pool, cfg.DBQueryTimeout)
 
@@ -141,7 +175,7 @@ func New(ctx context.Context, cfg *config.Config) (*Container, error) {
 		},
 	})
 
-	srv := &http.Server{
+	c.Server = &http.Server{
 		Addr:              cfg.HTTPAddr,
 		Handler:           r,
 		ReadTimeout:       cfg.HTTPReadTimeout,
@@ -150,39 +184,5 @@ func New(ctx context.Context, cfg *config.Config) (*Container, error) {
 		IdleTimeout:       cfg.HTTPIdleTimeout,
 	}
 
-	return &Container{
-		Server:         srv,
-		Pool:           pool,
-		Logger:         tel.Logger,
-		telemetry:      tel,
-		positionChecks: positionChecks,
-		push:           pushGateway,
-	}, nil
-}
-
-func (c *Container) Start(ctx context.Context) <-chan error {
-	c.positionChecks.Start(ctx)
-	serverErr := make(chan error, 1)
-	go func() {
-		serverErr <- c.Server.ListenAndServe()
-	}()
-	return serverErr
-}
-
-func (c *Container) Shutdown(ctx context.Context) error {
-	var errs error
-	if err := c.Server.Shutdown(ctx); err != nil {
-		errs = errors.Join(errs, fmt.Errorf("http server shutdown: %w", err))
-	}
-	if err := c.positionChecks.Shutdown(ctx); err != nil {
-		errs = errors.Join(errs, fmt.Errorf("position worker pool shutdown: %w", err))
-	}
-	c.push.Close()
-	if c.telemetry != nil && c.telemetry.Shutdown != nil {
-		if err := c.telemetry.Shutdown(ctx); err != nil {
-			errs = errors.Join(errs, fmt.Errorf("telemetry shutdown: %w", err))
-		}
-	}
-	c.Pool.Close()
-	return errs
+	return c, nil
 }

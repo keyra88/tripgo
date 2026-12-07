@@ -2,7 +2,6 @@ package config
 
 import (
 	"fmt"
-	"net/url"
 	"os"
 	"strconv"
 	"time"
@@ -13,6 +12,7 @@ import (
 type Config struct {
 	ServiceVersion        string
 	HTTPAddr              string
+	GRPCAddr              string
 	DatabaseURL           string
 	LogLevel              string
 	ShutdownTimeout       time.Duration
@@ -27,12 +27,15 @@ type Config struct {
 	DBConnectTimeout  time.Duration
 	DBQueryTimeout    time.Duration
 
-	PositionCheckInterval time.Duration
-	PositionStaleAfter    time.Duration
-	PositionWorkers       int
-	PositionQueueSize     int
-	PushHTTPURL           *url.URL
-	PushRequestTimeout    time.Duration
+	PositionCheckInterval      time.Duration
+	PositionStaleAfter         time.Duration
+	PositionWorkers            int
+	PositionQueueSize          int
+	PushGRPCAddr               string
+	PushRequestTimeout         time.Duration
+	Kafka                      KafkaConfig
+	WatchPositionsBufferSize   int
+	WatchPositionsDrainTimeout time.Duration
 }
 
 func Load() (*Config, error) {
@@ -129,19 +132,28 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
-	rawPushURL := os.Getenv("PUSH_HTTP_URL")
-	if rawPushURL == "" {
-		return nil, fmt.Errorf("PUSH_HTTP_URL is required")
+	pushAddr, err := endpoint("PUSH_GRPC_ADDR", os.Getenv("PUSH_GRPC_ADDR"))
+	if err != nil {
+		return nil, err
 	}
-	pushURL, err := url.Parse(rawPushURL)
-	if err != nil || (pushURL.Scheme != "http" && pushURL.Scheme != "https") || pushURL.Hostname() == "" ||
-		pushURL.User != nil || pushURL.RawQuery != "" || pushURL.Fragment != "" {
-		return nil, fmt.Errorf("PUSH_HTTP_URL must be an HTTP(S) base URL")
+	kafka, err := loadKafka()
+	if err != nil {
+		return nil, err
+	}
+
+	watchBuffer, err := parsePositiveInt("WATCH_POSITIONS_BUFFER_SIZE", 16)
+	if err != nil {
+		return nil, err
+	}
+	watchDrainTimeout, err := parseEnvDuration("WATCH_POSITIONS_DRAIN_TIMEOUT", "1s")
+	if err != nil {
+		return nil, err
 	}
 
 	return &Config{
 		ServiceVersion:        getEnv("SERVICE_VERSION", "1.0.0"),
 		HTTPAddr:              httpAddr,
+		GRPCAddr:              getEnv("GRPC_ADDR", ":9091"),
 		DatabaseURL:           dbURL,
 		LogLevel:              getEnv("LOG_LEVEL", "info"),
 		ShutdownTimeout:       shutdownTimeout,
@@ -156,12 +168,15 @@ func Load() (*Config, error) {
 		DBConnectTimeout:  connTimeout,
 		DBQueryTimeout:    queryTimeout,
 
-		PositionCheckInterval: checkInterval,
-		PositionStaleAfter:    staleAfter,
-		PositionWorkers:       workers,
-		PositionQueueSize:     queueSize,
-		PushHTTPURL:           pushURL,
-		PushRequestTimeout:    pushTimeout,
+		PositionCheckInterval:      checkInterval,
+		PositionStaleAfter:         staleAfter,
+		PositionWorkers:            workers,
+		PositionQueueSize:          queueSize,
+		PushGRPCAddr:               pushAddr,
+		PushRequestTimeout:         pushTimeout,
+		Kafka:                      kafka,
+		WatchPositionsBufferSize:   watchBuffer,
+		WatchPositionsDrainTimeout: watchDrainTimeout,
 	}, nil
 }
 
