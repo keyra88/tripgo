@@ -30,7 +30,7 @@ import (
 func TestTripRPCStatusCodes(t *testing.T) {
 	id := uuid.New()
 	now := time.Now().UTC()
-	point := &tripv1.Coordinates{Latitude: 58, Longitude: 39}
+	point := &tripv1.Coordinates{Latitude: proto.Float64(58), Longitude: proto.Float64(39)}
 	stored := &domain.Trip{ID: id, UserID: id, DriverID: id, Price: 125, StartedAt: now, Status: domain.StatusActive}
 	position := &domain.Position{ID: 42, TripID: id, RecordedAt: now}
 	cases := []struct {
@@ -115,10 +115,42 @@ func TestTripRPCRejectsMalformedRequests(t *testing.T) {
 	checkRPC(t, "GetTrip", codes.InvalidArgument, err)
 	_, err = client.FinishTrip(ctx, &tripv1.FinishTripRequest{})
 	checkRPC(t, "FinishTrip", codes.InvalidArgument, err)
-	_, err = client.AddPosition(ctx, &tripv1.AddPositionRequest{TripId: id, Coordinates: &tripv1.Coordinates{}})
+	_, err = client.AddPosition(ctx, &tripv1.AddPositionRequest{
+		TripId: id, Coordinates: &tripv1.Coordinates{Latitude: proto.Float64(0), Longitude: proto.Float64(0)},
+	})
 	checkRPC(t, "AddPosition", codes.InvalidArgument, err)
 	_, err = client.ListPositions(ctx, &tripv1.ListPositionsRequest{TripId: id, Limit: -1})
 	checkRPC(t, "ListPositions", codes.InvalidArgument, err)
+}
+
+func TestTripRPCRejectsMissingCoordinateFields(t *testing.T) {
+	client := tripClient(t, tripgrpc.Usecases{})
+	id := uuid.NewString()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	complete := &tripv1.Coordinates{Latitude: proto.Float64(0), Longitude: proto.Float64(0)}
+	for _, missing := range []*tripv1.Coordinates{
+		{},
+		{Latitude: proto.Float64(0)},
+		{Longitude: proto.Float64(0)},
+	} {
+		request := &tripv1.CreateTripRequest{
+			UserId: id, DriverId: id, Price: proto.Int64(1),
+			StartPoint: missing, EndPoint: complete,
+		}
+		_, err := client.CreateTrip(ctx, request)
+		checkRPC(t, tripv1.TripService_CreateTrip_FullMethodName, codes.InvalidArgument, err)
+
+		request.StartPoint, request.EndPoint = complete, missing
+		_, err = client.CreateTrip(ctx, request)
+		checkRPC(t, tripv1.TripService_CreateTrip_FullMethodName, codes.InvalidArgument, err)
+
+		_, err = client.AddPosition(ctx, &tripv1.AddPositionRequest{
+			TripId: id, Coordinates: missing, RecordedAt: timestamppb.Now(),
+		})
+		checkRPC(t, tripv1.TripService_AddPosition_FullMethodName, codes.InvalidArgument, err)
+	}
 }
 
 func TestTripRPCRecoversFromPanic(t *testing.T) {

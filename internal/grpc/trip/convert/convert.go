@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	domain "github.com/keyra88/tripgo/internal/domain/trip"
@@ -21,6 +22,12 @@ func UUID(value, field string) (uuid.UUID, error) {
 func Point(value *tripv1.Coordinates, field string) (domain.Point, error) {
 	if value == nil {
 		return domain.Point{}, domain.NewValidationError(field, "is required")
+	}
+	if value.Latitude == nil {
+		return domain.Point{}, domain.NewValidationError(field+".latitude", "is required")
+	}
+	if value.Longitude == nil {
+		return domain.Point{}, domain.NewValidationError(field+".longitude", "is required")
 	}
 	return domain.Point{Latitude: value.GetLatitude(), Longitude: value.GetLongitude()}, nil
 }
@@ -71,7 +78,7 @@ func Position(value *domain.Position) *tripv1.Position {
 }
 
 func point(value domain.Point) *tripv1.Coordinates {
-	return &tripv1.Coordinates{Latitude: value.Latitude, Longitude: value.Longitude}
+	return &tripv1.Coordinates{Latitude: proto.Float64(value.Latitude), Longitude: proto.Float64(value.Longitude)}
 }
 
 func timestamp(value time.Time) *timestamppb.Timestamp {

@@ -16,8 +16,8 @@ service TripService {
 }
 
 message Coordinates {
-  double latitude = 1;
-  double longitude = 2;
+  optional double latitude = 1;
+  optional double longitude = 2;
 }
 
 enum TripStatus {

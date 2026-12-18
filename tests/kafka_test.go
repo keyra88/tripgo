@@ -179,7 +179,8 @@ func exerciseTripRPCs(t *testing.T, ctx context.Context, client tripv1.TripServi
 
 	other, err := client.CreateTrip(ctx, &tripv1.CreateTripRequest{
 		UserId: uuid.NewString(), DriverId: uuid.NewString(), Price: proto.Int64(1),
-		StartPoint: &tripv1.Coordinates{}, EndPoint: &tripv1.Coordinates{Latitude: 1},
+		StartPoint: &tripv1.Coordinates{Latitude: proto.Float64(0), Longitude: proto.Float64(0)},
+		EndPoint:   &tripv1.Coordinates{Latitude: proto.Float64(1), Longitude: proto.Float64(0)},
 	})
 	require.NoError(t, err)
 	require.NotEmpty(t, other.GetId())
@@ -188,7 +189,7 @@ func exerciseTripRPCs(t *testing.T, ctx context.Context, client tripv1.TripServi
 	require.True(t, proto.Equal(other.GetStartedAt(), storedOther.GetStartedAt()))
 
 	position, err := client.AddPosition(ctx, &tripv1.AddPositionRequest{
-		TripId: id.String(), Coordinates: &tripv1.Coordinates{Latitude: 59.9, Longitude: 30.3}, RecordedAt: timestamppb.Now(),
+		TripId: id.String(), Coordinates: &tripv1.Coordinates{Latitude: proto.Float64(59.9), Longitude: proto.Float64(30.3)}, RecordedAt: timestamppb.Now(),
 	})
 	require.NoError(t, err)
 	route, err := client.ListPositions(ctx, &tripv1.ListPositionsRequest{TripId: id.String(), From: position.GetRecordedAt(), Limit: 1})

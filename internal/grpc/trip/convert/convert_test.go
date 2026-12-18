@@ -6,6 +6,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	domain "github.com/keyra88/tripgo/internal/domain/trip"
@@ -76,4 +77,36 @@ func TestTripAndPointConversion(t *testing.T) {
 	pb = convert.Trip(input)
 	require.Nil(t, pb.GetFinishedAt())
 	require.Nil(t, pb.GetLastPositionAt())
+}
+
+func TestPointRequiresBothCoordinates(t *testing.T) {
+	tests := []struct {
+		name string
+		json string
+	}{
+		{name: "both absent", json: `{}`},
+		{name: "latitude absent", json: `{"longitude":0}`},
+		{name: "longitude absent", json: `{"latitude":0}`},
+		{name: "latitude null", json: `{"latitude":null,"longitude":0}`},
+		{name: "longitude null", json: `{"latitude":0,"longitude":null}`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var coordinates tripv1.Coordinates
+			require.NoError(t, protojson.Unmarshal([]byte(tc.json), &coordinates))
+			_, err := convert.Point(&coordinates, "coordinates")
+			require.ErrorAs(t, err, new(*domain.ValidationError))
+		})
+	}
+
+	var coordinates tripv1.Coordinates
+	require.NoError(t, protojson.Unmarshal([]byte(`{"latitude":0,"longitude":0}`), &coordinates))
+	point, err := convert.Point(&coordinates, "coordinates")
+	require.NoError(t, err)
+	require.Equal(t, domain.Point{}, point)
+
+	position := convert.Position(&domain.Position{Coordinates: point})
+	body, err := protojson.Marshal(position.GetCoordinates())
+	require.NoError(t, err)
+	require.JSONEq(t, `{"latitude":0,"longitude":0}`, string(body))
 }

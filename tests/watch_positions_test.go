@@ -62,7 +62,7 @@ func TestWatchTripPositionsAcrossTransports(t *testing.T) {
 
 	grpcPosition, err := client.AddPosition(ctx, &tripv1.AddPositionRequest{
 		TripId: trip, RecordedAt: timestamppb.New(at.Add(time.Second)),
-		Coordinates: &tripv1.Coordinates{Latitude: 58.2, Longitude: 39.9},
+		Coordinates: &tripv1.Coordinates{Latitude: proto.Float64(58.2), Longitude: proto.Float64(39.9)},
 	})
 	require.NoError(t, err)
 	resp = positionRequest(cnt.Server.Handler, http.MethodPost, base+"/finish", nil)
@@ -105,7 +105,9 @@ func createWatchTrip(t *testing.T, ctx context.Context, client tripv1.TripServic
 	t.Helper()
 	trip, err := client.CreateTrip(ctx, &tripv1.CreateTripRequest{
 		UserId: uuid.NewString(), DriverId: uuid.NewString(),
-		Price: proto.Int64(1), StartPoint: &tripv1.Coordinates{}, EndPoint: &tripv1.Coordinates{Latitude: 1},
+		Price:      proto.Int64(1),
+		StartPoint: &tripv1.Coordinates{Latitude: proto.Float64(0), Longitude: proto.Float64(0)},
+		EndPoint:   &tripv1.Coordinates{Latitude: proto.Float64(1), Longitude: proto.Float64(0)},
 	}, grpc.WaitForReady(true))
 	require.NoError(t, err)
 	return trip.GetId()
