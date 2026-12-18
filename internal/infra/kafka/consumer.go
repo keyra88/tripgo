@@ -25,6 +25,8 @@ func (c *Consumer) Run(ctx context.Context) {
 	c.logger.InfoContext(ctx, "trip command consumer started")
 	defer c.logger.InfoContext(ctx, "trip command consumer stopped")
 
+	var retries sync.WaitGroup
+	defer retries.Wait()
 	for ctx.Err() == nil {
 		fetches := c.client.PollRecords(ctx, c.workers)
 		fetches.EachError(func(topic string, partition int32, err error) {
@@ -36,18 +38,19 @@ func (c *Consumer) Run(ctx context.Context) {
 		failed := c.processFetches(ctx, fetches)
 		c.client.AllowRebalance()
 
-		if failed {
-			timer := time.NewTimer(c.timeout)
-			select {
-			case <-ctx.Done():
-			case <-timer.C:
-			}
-			timer.Stop()
+		if len(failed) > 0 {
+			retries.Go(func() {
+				select {
+				case <-ctx.Done():
+				case <-time.After(c.timeout):
+				}
+				c.client.ResumeFetchPartitions(failed)
+			})
 		}
 	}
 }
 
-func (c *Consumer) processFetches(ctx context.Context, fetches kgo.Fetches) bool {
+func (c *Consumer) processFetches(ctx context.Context, fetches kgo.Fetches) map[string][]int32 {
 	partitions := make(map[int32][]*kgo.Record)
 	fetches.EachRecord(func(record *kgo.Record) {
 		partitions[record.Partition] = append(partitions[record.Partition], record)
@@ -66,17 +69,19 @@ func (c *Consumer) processFetches(ctx context.Context, fetches kgo.Fetches) bool
 	close(rewinds)
 
 	offsets := make(map[string]map[int32]kgo.EpochOffset)
+	failed := make(map[string][]int32)
 	for record := range rewinds {
 		if offsets[record.Topic] == nil {
 			offsets[record.Topic] = make(map[int32]kgo.EpochOffset)
 		}
 		offsets[record.Topic][record.Partition] = kgo.EpochOffset{Epoch: record.LeaderEpoch, Offset: record.Offset}
+		failed[record.Topic] = append(failed[record.Topic], record.Partition)
 	}
-	if len(offsets) == 0 {
-		return false
+	if len(failed) > 0 {
+		c.client.PauseFetchPartitions(failed)
+		c.client.SetOffsets(offsets)
 	}
-	c.client.SetOffsets(offsets)
-	return true
+	return failed
 }
 
 func (c *Consumer) processPartition(ctx context.Context, records []*kgo.Record) *kgo.Record {
