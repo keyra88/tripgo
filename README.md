@@ -365,6 +365,3 @@ Transactional outbox предусмотрен вариантом A лабора�
 Метрики `rpc.server.duration`, `rpc.client.duration`, `messaging.publish.duration`,
 `tripgo.events.published`, `tripgo.commands.consumed` и `tripgo.consumer.lag`
 экспортируются через OpenTelemetry.
-
-Полный порядок автоматической и ручной проверки приведён в
-[инструкции лабораторной работы 4](mds/lab4/testing.md).
