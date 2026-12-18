@@ -49,7 +49,7 @@ func (uc *Usecase) Execute(ctx context.Context, id uuid.UUID) (*model.Trip, erro
 		return nil, err
 	}
 
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	if err := trip.Finish(now); err != nil {
 		return nil, err
 	}

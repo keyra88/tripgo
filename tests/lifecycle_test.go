@@ -168,6 +168,9 @@ func TestTripLifecycle(t *testing.T) {
 	if fetchedTrip.Id != tripID {
 		t.Errorf("expected trip id %s, got %s", tripID, fetchedTrip.Id)
 	}
+	if !createdTrip.StartedAt.Equal(fetchedTrip.StartedAt) {
+		t.Errorf("started_at changed after reading the trip: %s != %s", createdTrip.StartedAt, fetchedTrip.StartedAt)
+	}
 
 	reqFinish := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/trips/%s/finish", tripID), nil)
 	rrFinish := httptest.NewRecorder()
@@ -185,7 +188,19 @@ func TestTripLifecycle(t *testing.T) {
 		t.Errorf("expected status 'completed', got %s", finishedTrip.Status)
 	}
 	if finishedTrip.FinishedAt == nil {
-		t.Errorf("expected finished_at to be non-nil after finish")
+		t.Fatal("expected finished_at to be non-nil after finish")
+	}
+
+	finishedRead := positionRequest(srv, http.MethodGet, fmt.Sprintf("/api/v1/trips/%s", tripID), nil)
+	if finishedRead.Code != http.StatusOK {
+		t.Fatalf("expected 200 after finish, got %d", finishedRead.Code)
+	}
+	var fetchedFinished api.Trip
+	if err := json.Unmarshal(finishedRead.Body.Bytes(), &fetchedFinished); err != nil {
+		t.Fatalf("failed to decode fetched finished trip: %v", err)
+	}
+	if fetchedFinished.FinishedAt == nil || !finishedTrip.FinishedAt.Equal(*fetchedFinished.FinishedAt) {
+		t.Errorf("finished_at changed after reading the trip: %v != %v", finishedTrip.FinishedAt, fetchedFinished.FinishedAt)
 	}
 
 	reqFinishAgain := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/trips/%s/finish", tripID), nil)

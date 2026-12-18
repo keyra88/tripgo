@@ -144,7 +144,7 @@ func newTrip(in CreateTripInput) (*model.Trip, error) {
 	trip := &model.Trip{
 		ID: uuid.New(), UserID: in.UserID, DriverID: in.DriverID,
 		StartPoint: in.StartPoint, EndPoint: in.EndPoint, Price: in.Price,
-		Status: model.StatusActive, StartedAt: time.Now().UTC(),
+		Status: model.StatusActive, StartedAt: time.Now().UTC().Truncate(time.Microsecond),
 	}
 	if err := trip.Validate(); err != nil {
 		return nil, err

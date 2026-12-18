@@ -77,7 +77,10 @@ func TestFinishUsecase_Execute(t *testing.T) {
 			t.Errorf("expected status %s, got %s", model.StatusCompleted, res.Status)
 		}
 		if res.FinishedAt == nil {
-			t.Errorf("expected finished_at to be set")
+			t.Fatal("expected finished_at to be set")
+		}
+		if !res.FinishedAt.Equal(res.FinishedAt.Truncate(time.Microsecond)) {
+			t.Errorf("finished_at exceeds PostgreSQL timestamp precision: %s", res.FinishedAt)
 		}
 	})
 

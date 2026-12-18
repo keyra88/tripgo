@@ -125,9 +125,9 @@ func TestKafkaTripLifecycle(t *testing.T) {
 	require.Equal(t, int64(2), end.Offset)
 
 	client := tripv1.NewTripServiceClient(conn)
-	exerciseTripRPCs(t, ctx, client, cnt.Server.Handler, tripID)
+	finished := exerciseTripRPCs(t, ctx, client, cnt.Server.Handler, tripID)
 	event := pollTopicRecords(t, ctx, reader, cfg.Kafka.EventsTopic, 1)[0]
-	assertCompletion(t, event, tripID, user, driver)
+	assertCompletion(t, event, finished, user, driver)
 
 	replayed := publish(busy.Value)
 	groupCommitted(t, ctx, admin, cfg.Kafka.ConsumerGroup, replayed)
@@ -162,7 +162,7 @@ func TestHTTPFinishWhenKafkaUnavailable(t *testing.T) {
 	require.Equal(t, api.Completed, trip.Status)
 }
 
-func exerciseTripRPCs(t *testing.T, ctx context.Context, client tripv1.TripServiceClient, handler http.Handler, id uuid.UUID) {
+func exerciseTripRPCs(t *testing.T, ctx context.Context, client tripv1.TripServiceClient, handler http.Handler, id uuid.UUID) *tripv1.Trip {
 	t.Helper()
 	view, err := client.GetTrip(ctx, &tripv1.GetTripRequest{TripId: id.String()})
 	require.NoError(t, err)
@@ -183,6 +183,9 @@ func exerciseTripRPCs(t *testing.T, ctx context.Context, client tripv1.TripServi
 	})
 	require.NoError(t, err)
 	require.NotEmpty(t, other.GetId())
+	storedOther, err := client.GetTrip(ctx, &tripv1.GetTripRequest{TripId: other.GetId()})
+	require.NoError(t, err)
+	require.True(t, proto.Equal(other.GetStartedAt(), storedOther.GetStartedAt()))
 
 	position, err := client.AddPosition(ctx, &tripv1.AddPositionRequest{
 		TripId: id.String(), Coordinates: &tripv1.Coordinates{Latitude: 59.9, Longitude: 30.3}, RecordedAt: timestamppb.Now(),
@@ -196,8 +199,13 @@ func exerciseTripRPCs(t *testing.T, ctx context.Context, client tripv1.TripServi
 	finished, err := client.FinishTrip(tracedCtx, &tripv1.FinishTripRequest{TripId: id.String()})
 	require.NoError(t, err)
 	require.Equal(t, tripv1.TripStatus_TRIP_STATUS_COMPLETED, finished.GetStatus())
+	stored, err := client.GetTrip(ctx, &tripv1.GetTripRequest{TripId: id.String()})
+	require.NoError(t, err)
+	require.True(t, proto.Equal(finished.GetStartedAt(), stored.GetStartedAt()))
+	require.True(t, proto.Equal(finished.GetFinishedAt(), stored.GetFinishedAt()))
 	_, err = client.FinishTrip(ctx, &tripv1.FinishTripRequest{TripId: id.String()})
 	require.Equal(t, codes.FailedPrecondition, status.Code(err))
+	return finished
 }
 
 func newTestService(t *testing.T, ctx context.Context, cfg *config.Config) *container.Container {
@@ -336,26 +344,30 @@ func assertDLQ(t *testing.T, dead, original *kgo.Record, reason string) {
 	require.NoError(t, err)
 }
 
-func assertCompletion(t *testing.T, event *kgo.Record, trip, user, driver uuid.UUID) {
+func assertCompletion(t *testing.T, event *kgo.Record, trip *tripv1.Trip, user, driver uuid.UUID) {
 	t.Helper()
 	headers := kafkaHeaders(event)
-	require.Equal(t, trip.String(), string(event.Key))
+	require.Equal(t, trip.GetId(), string(event.Key))
 	require.Equal(t, "trip.completed", headers["event_type"])
 	require.Equal(t, "application/json", headers["content-type"])
 	require.Contains(t, headers["traceparent"], traceID)
 	var body struct {
-		EventID  string `json:"event_id"`
-		TripID   string `json:"trip_id"`
-		UserID   string `json:"user_id"`
-		DriverID string `json:"driver_id"`
-		Price    int64  `json:"price"`
+		EventID    string    `json:"event_id"`
+		TripID     string    `json:"trip_id"`
+		UserID     string    `json:"user_id"`
+		DriverID   string    `json:"driver_id"`
+		Price      int64     `json:"price"`
+		StartedAt  time.Time `json:"started_at"`
+		FinishedAt time.Time `json:"finished_at"`
 	}
 	require.NoError(t, json.Unmarshal(event.Value, &body))
 	require.Equal(t, body.EventID, headers["event_id"])
-	require.Equal(t, trip.String(), body.TripID)
+	require.Equal(t, trip.GetId(), body.TripID)
 	require.Equal(t, user.String(), body.UserID)
 	require.Equal(t, driver.String(), body.DriverID)
 	require.Equal(t, int64(1450), body.Price)
+	require.True(t, body.StartedAt.Equal(trip.GetStartedAt().AsTime()))
+	require.True(t, body.FinishedAt.Equal(trip.GetFinishedAt().AsTime()))
 }
 
 func kafkaHeaders(record *kgo.Record) map[string]string {
