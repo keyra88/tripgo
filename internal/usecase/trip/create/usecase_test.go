@@ -77,6 +77,9 @@ func TestCreateUsecase_Execute(t *testing.T) {
 		if trip.Status != model.StatusActive {
 			t.Errorf("expected status %s, got %s", model.StatusActive, trip.Status)
 		}
+		if !trip.StartedAt.Equal(trip.StartedAt.Truncate(time.Microsecond)) {
+			t.Errorf("started_at exceeds PostgreSQL timestamp precision: %s", trip.StartedAt)
+		}
 	})
 
 	t.Run("driver already has active trip returns ErrDriverBusy", func(t *testing.T) {

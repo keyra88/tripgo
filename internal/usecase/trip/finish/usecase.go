@@ -16,6 +16,7 @@ type Usecase struct {
 	tripRepo  tripRepository
 	histRepo  historyRepository
 	txManager txManager
+	checks    positionChecks
 	metrics   metricsRecorder
 	logger    *slog.Logger
 }
@@ -24,6 +25,7 @@ func New(
 	tripRepo tripRepository,
 	histRepo historyRepository,
 	txManager txManager,
+	checks positionChecks,
 	metrics metricsRecorder,
 	logger *slog.Logger,
 ) *Usecase {
@@ -31,6 +33,7 @@ func New(
 		tripRepo:  tripRepo,
 		histRepo:  histRepo,
 		txManager: txManager,
+		checks:    checks,
 		metrics:   metrics,
 		logger:    logger,
 	}
@@ -46,7 +49,7 @@ func (uc *Usecase) Execute(ctx context.Context, id uuid.UUID) (*model.Trip, erro
 		return nil, err
 	}
 
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	if err := trip.Finish(now); err != nil {
 		return nil, err
 	}
@@ -65,6 +68,7 @@ func (uc *Usecase) Execute(ctx context.Context, id uuid.UUID) (*model.Trip, erro
 		return nil, err
 	}
 
+	uc.checks.Cancel(trip.ID)
 	if uc.metrics != nil {
 		uc.metrics.IncTripsCompleted(ctx)
 	}

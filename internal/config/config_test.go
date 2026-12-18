@@ -6,7 +6,8 @@ import (
 )
 
 func TestConfigValidation(t *testing.T) {
-	t.Setenv("PUSH_HTTP_URL", "http://push.example")
+	t.Setenv("PUSH_GRPC_ADDR", "push.example:9090")
+	t.Setenv("BROKER_BROKERS", "broker.example:9092")
 	origDBURL := os.Getenv("DATABASE_URL")
 	origReadTimeout := os.Getenv("HTTP_READ_TIMEOUT")
 	origMaxConns := os.Getenv("DATABASE_MAX_CONNS")

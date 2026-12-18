@@ -21,6 +21,6 @@ COPY --from=builder /build/trip-service /app/trip-service
 
 USER nonroot:nonroot
 
-EXPOSE 8080
+EXPOSE 8080 9091
 
 ENTRYPOINT ["/app/trip-service"]

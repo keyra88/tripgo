@@ -30,7 +30,7 @@ func main() {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 
-	cnt.Logger.Info("starting trip-service", slog.String("addr", cfg.HTTPAddr))
+	cnt.Logger.Info("starting trip-service", slog.String("http_addr", cfg.HTTPAddr), slog.String("grpc_addr", cfg.GRPCAddr))
 	serverErr := cnt.Start(ctx)
 
 	var failed bool
