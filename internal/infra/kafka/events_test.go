@@ -101,10 +101,10 @@ func TestTraceContextAcrossKafkaRecord(t *testing.T) {
 	duration, err := noop.NewMeterProvider().Meter("test").Float64Histogram("messaging.publish.duration")
 	require.NoError(t, err)
 	writer := &Writer{
-		produce: func(ctx context.Context, _ *kgo.Record) error {
+		produce: func(ctx context.Context, record *kgo.Record, promise func(*kgo.Record, error)) {
 			_, ok := ctx.Deadline()
 			require.True(t, ok)
-			return nil
+			promise(record, nil)
 		},
 		tracer: tracer, propagator: propagator, duration: duration, timeout: time.Second,
 	}

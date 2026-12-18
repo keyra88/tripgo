@@ -18,7 +18,7 @@ import (
 const destination = "messaging.destination.name"
 
 type Writer struct {
-	produce    func(context.Context, *kgo.Record) error
+	produce    func(context.Context, *kgo.Record, func(*kgo.Record, error))
 	duration   metric.Float64Histogram
 	timeout    time.Duration
 	tracer     trace.Tracer
@@ -27,9 +27,7 @@ type Writer struct {
 
 func NewWriter(client *kgo.Client, timeout time.Duration, duration metric.Float64Histogram) *Writer {
 	return &Writer{
-		produce: func(ctx context.Context, record *kgo.Record) error {
-			return client.ProduceSync(ctx, record).FirstErr()
-		},
+		produce:  client.Produce,
 		duration: duration, timeout: timeout,
 		tracer: otel.Tracer("tripgo"), propagator: otel.GetTextMapPropagator(),
 	}
@@ -45,7 +43,16 @@ func (w *Writer) Publish(ctx context.Context, record *kgo.Record) error {
 
 	w.propagator.Inject(ctx, headerCarrier{&record.Headers})
 	started := time.Now()
-	err := w.produce(ctx, record)
+	result := make(chan error, 1)
+	w.produce(ctx, record, func(_ *kgo.Record, err error) {
+		result <- err
+	})
+	var err error
+	select {
+	case err = <-result:
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
 	w.duration.Record(ctx, time.Since(started).Seconds(), metric.WithAttributes(topic))
 	if err != nil {
 		span.RecordError(err)
