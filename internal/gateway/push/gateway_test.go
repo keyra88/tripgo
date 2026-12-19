@@ -2,6 +2,7 @@ package push_test
 
 import (
 	"context"
+	"log/slog"
 	"net"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric/noop"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"google.golang.org/grpc"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/keyra88/tripgo/internal/gateway/push"
 	pushv1 "github.com/keyra88/tripgo/internal/generated/push/v1"
+	"github.com/keyra88/tripgo/internal/infra/resilience"
 )
 
 type stubServer struct {
@@ -58,7 +61,14 @@ func TestPushGatewayRequestAndStatusMetrics(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, meter.Shutdown(context.WithoutCancel(t.Context()))) })
 	duration, err := meter.Meter("test").Float64Histogram("rpc.client.duration")
 	require.NoError(t, err)
-	gateway, err := push.New("passthrough:///test", 500*time.Millisecond, duration,
+	m := noop.NewMeterProvider().Meter("resilience")
+	retry, err := resilience.NewRetry(resilience.Policy{MaxAttempts: 1, Initial: time.Millisecond, Max: time.Millisecond, Multiplier: 2}, m, slog.Default())
+	require.NoError(t, err)
+	limiter, err := resilience.NewLimiter(100, 10, m, slog.Default())
+	require.NoError(t, err)
+	breaker, err := resilience.NewBreaker(resilience.BreakerConfig{Failures: 10, Successes: 1, OpenTimeout: time.Second}, m)
+	require.NoError(t, err)
+	gateway, err := push.New("passthrough:///test", push.Config{Timeout: 500 * time.Millisecond, AttemptTimeout: 500 * time.Millisecond, Retry: retry, Limiter: limiter, Breaker: breaker}, duration,
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, gateway.Close()) })

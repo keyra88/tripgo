@@ -28,7 +28,9 @@ import (
 	listpositionshttp "github.com/keyra88/tripgo/internal/http/trip/listpositions"
 	"github.com/keyra88/tripgo/internal/infra/postgres"
 	"github.com/keyra88/tripgo/internal/infra/postgres/transaction"
+	"github.com/keyra88/tripgo/internal/infra/resilience"
 	"github.com/keyra88/tripgo/internal/infra/telemetry"
+	repooutbox "github.com/keyra88/tripgo/internal/repository/outbox"
 	repotrip "github.com/keyra88/tripgo/internal/repository/trip"
 	addpositionuc "github.com/keyra88/tripgo/internal/usecase/trip/addposition"
 	createuc "github.com/keyra88/tripgo/internal/usecase/trip/create"
@@ -36,6 +38,7 @@ import (
 	getuc "github.com/keyra88/tripgo/internal/usecase/trip/get"
 	listpositionsuc "github.com/keyra88/tripgo/internal/usecase/trip/listpositions"
 	"github.com/keyra88/tripgo/internal/usecase/trip/positionstream"
+	"github.com/keyra88/tripgo/internal/worker/outbox"
 	"github.com/keyra88/tripgo/internal/worker/positions"
 )
 
@@ -49,6 +52,7 @@ type Container struct {
 	push            *push.Gateway
 	grpc            *grpcServer
 	broker          *broker
+	outbox          *outbox.Publisher
 }
 
 type tripsCreatedRecorder struct {
@@ -106,7 +110,19 @@ func New(ctx context.Context, cfg *config.Config) (_ *Container, err error) {
 	txMgr := transaction.New(pool, cfg.DBQueryTimeout)
 	repo := repotrip.New(pool, cfg.DBQueryTimeout)
 
-	pushGateway, err := push.New(cfg.PushGRPCAddr, cfg.PushRequestTimeout, transportMetrics.RPCClientDuration)
+	retry, err := resilience.NewRetry(cfg.Resilience.Retry, meter, tel.Logger)
+	if err != nil {
+		return nil, err
+	}
+	limiter, err := resilience.NewLimiter(cfg.Resilience.RateRPS, cfg.Resilience.RateBurst, meter, tel.Logger)
+	if err != nil {
+		return nil, err
+	}
+	breaker, err := resilience.NewBreaker(cfg.Resilience.Breaker, meter)
+	if err != nil {
+		return nil, err
+	}
+	pushGateway, err := push.New(cfg.PushGRPCAddr, push.Config{Timeout: cfg.PushRequestTimeout, AttemptTimeout: cfg.Resilience.PushAttemptTimeout, Retry: retry, Limiter: limiter, Breaker: breaker}, transportMetrics.RPCClientDuration)
 	if err != nil {
 		return nil, err
 	}
@@ -133,14 +149,22 @@ func New(ctx context.Context, cfg *config.Config) (_ *Container, err error) {
 
 	createUC := createuc.New(repo, repo, repo, txMgr, createdRec, tel.Logger)
 	commandUC := createuc.NewCommand(createUC, repo)
-	c.broker, err = newBroker(cfg.Kafka, meter, transportMetrics, commandUC, tel.Logger)
+	c.broker, err = newBroker(cfg.Kafka, cfg.Resilience.BrokerAttemptTimeout, retry, meter, transportMetrics, commandUC, tel.Logger)
 	if err != nil {
 		return nil, err
 	}
 	getUC := getuc.New(repo, tel.Logger)
 	c.positionStreams = positionstream.New(cfg.WatchPositionsBufferSize)
-	finishUC := finishuc.New(repo, repo, txMgr, positionChecks, completedRec, tel.Logger)
-	finishTrip := finishuc.WithPublisher(c.positionStreams.WithFinishedTrips(finishUC.Execute), c.broker.events)
+	outboxRepo := repooutbox.New(pool, cfg.DBQueryTimeout)
+	c.outbox, err = outbox.New(outboxRepo, txMgr, c.broker.events.Publish, outbox.Config{
+		PollInterval: cfg.Resilience.OutboxPollInterval, BatchTimeout: cfg.Resilience.OutboxBatchTimeout,
+		BatchSize: cfg.Resilience.OutboxBatchSize, Backoff: cfg.Resilience.Retry,
+	}, meter, tel.Logger)
+	if err != nil {
+		return nil, err
+	}
+	finishUC := finishuc.New(repo, repo, outboxRepo, txMgr, positionChecks, completedRec, tel.Logger)
+	finishTrip := c.positionStreams.WithFinishedTrips(finishUC.Execute)
 	addPositionUC := addpositionuc.New(repo, txMgr, positionChecks, positionsRec, time.Now)
 	addPosition := c.positionStreams.WithSavedPositions(addPositionUC.Execute)
 	listPositionsUC := listpositionsuc.New(repo)

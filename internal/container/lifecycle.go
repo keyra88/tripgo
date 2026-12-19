@@ -9,6 +9,7 @@ import (
 func (c *Container) Start(ctx context.Context) <-chan error {
 	c.positionChecks.Start(ctx)
 	c.broker.start(ctx)
+	c.outbox.Start(ctx)
 
 	serverErr := make(chan error, 2)
 	go func() { serverErr <- c.Server.ListenAndServe() }()
@@ -34,6 +35,9 @@ func (c *Container) Shutdown(ctx context.Context) error {
 	}
 	if err := c.positionChecks.Shutdown(ctx); err != nil {
 		errs = errors.Join(errs, fmt.Errorf("position worker pool shutdown: %w", err))
+	}
+	if err := c.outbox.Shutdown(ctx); err != nil {
+		errs = errors.Join(errs, fmt.Errorf("outbox publisher shutdown: %w", err))
 	}
 	if err := c.broker.wait(ctx); err != nil {
 		errs = errors.Join(errs, fmt.Errorf("shut down Kafka consumer: %w", err))

@@ -34,6 +34,7 @@ type Config struct {
 	PushGRPCAddr               string
 	PushRequestTimeout         time.Duration
 	Kafka                      KafkaConfig
+	Resilience                 ResilienceConfig
 	WatchPositionsBufferSize   int
 	WatchPositionsDrainTimeout time.Duration
 }
@@ -141,6 +142,11 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
+	resilience, err := loadResilience()
+	if err != nil {
+		return nil, err
+	}
+
 	watchBuffer, err := parsePositiveInt("WATCH_POSITIONS_BUFFER_SIZE", 16)
 	if err != nil {
 		return nil, err
@@ -175,6 +181,7 @@ func Load() (*Config, error) {
 		PushGRPCAddr:               pushAddr,
 		PushRequestTimeout:         pushTimeout,
 		Kafka:                      kafka,
+		Resilience:                 resilience,
 		WatchPositionsBufferSize:   watchBuffer,
 		WatchPositionsDrainTimeout: watchDrainTimeout,
 	}, nil

@@ -43,6 +43,7 @@ func TestFinishUsecase_Execute(t *testing.T) {
 
 		tripRepo := NewMocktripRepository(ctrl)
 		histRepo := NewMockhistoryRepository(ctrl)
+		outboxRepo := NewMockoutboxRepository(ctrl)
 		txMgr := NewMocktxManager(ctrl)
 		checks := NewMockpositionChecks(ctrl)
 		metrics := NewMockmetricsRecorder(ctrl)
@@ -66,9 +67,10 @@ func TestFinishUsecase_Execute(t *testing.T) {
 
 		tripRepo.EXPECT().UpdateTrip(gomock.Any(), gomock.Any()).Return(nil)
 		histRepo.EXPECT().AddStatusHistory(gomock.Any(), tripID, gomock.Any(), string(model.StatusCompleted), nil, gomock.Any()).Return(nil)
+		outboxRepo.EXPECT().AddCompleted(gomock.Any(), gomock.Any()).Return(nil)
 		metrics.EXPECT().IncTripsCompleted(gomock.Any())
 
-		uc := finish.New(tripRepo, histRepo, txMgr, checks, metrics, nil)
+		uc := finish.New(tripRepo, histRepo, outboxRepo, txMgr, checks, metrics, nil)
 		res, err := uc.Execute(context.Background(), tripID)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -90,13 +92,14 @@ func TestFinishUsecase_Execute(t *testing.T) {
 
 		tripRepo := NewMocktripRepository(ctrl)
 		histRepo := NewMockhistoryRepository(ctrl)
+		outboxRepo := NewMockoutboxRepository(ctrl)
 		txMgr := NewMocktxManager(ctrl)
 		checks := NewMockpositionChecks(ctrl)
 
 		tripCopy := *completedTrip
 		tripRepo.EXPECT().GetTripByID(gomock.Any(), tripID).Return(&tripCopy, nil)
 
-		uc := finish.New(tripRepo, histRepo, txMgr, checks, nil, nil)
+		uc := finish.New(tripRepo, histRepo, outboxRepo, txMgr, checks, nil, nil)
 		_, err := uc.Execute(context.Background(), tripID)
 
 		if !errors.Is(err, domain.ErrTripCompleted) {
@@ -110,12 +113,13 @@ func TestFinishUsecase_Execute(t *testing.T) {
 
 		tripRepo := NewMocktripRepository(ctrl)
 		histRepo := NewMockhistoryRepository(ctrl)
+		outboxRepo := NewMockoutboxRepository(ctrl)
 		txMgr := NewMocktxManager(ctrl)
 		checks := NewMockpositionChecks(ctrl)
 
 		tripRepo.EXPECT().GetTripByID(gomock.Any(), tripID).Return(nil, domain.ErrTripNotFound)
 
-		uc := finish.New(tripRepo, histRepo, txMgr, checks, nil, nil)
+		uc := finish.New(tripRepo, histRepo, outboxRepo, txMgr, checks, nil, nil)
 		_, err := uc.Execute(context.Background(), tripID)
 
 		if !errors.Is(err, domain.ErrTripNotFound) {
@@ -129,10 +133,11 @@ func TestFinishUsecase_Execute(t *testing.T) {
 
 		tripRepo := NewMocktripRepository(ctrl)
 		histRepo := NewMockhistoryRepository(ctrl)
+		outboxRepo := NewMockoutboxRepository(ctrl)
 		txMgr := NewMocktxManager(ctrl)
 		checks := NewMockpositionChecks(ctrl)
 
-		uc := finish.New(tripRepo, histRepo, txMgr, checks, nil, nil)
+		uc := finish.New(tripRepo, histRepo, outboxRepo, txMgr, checks, nil, nil)
 		_, err := uc.Execute(context.Background(), uuid.Nil)
 
 		if !errors.Is(err, domain.ErrInvalidRequest) {
@@ -146,6 +151,7 @@ func TestFinishUsecase_Execute(t *testing.T) {
 
 		tripRepo := NewMocktripRepository(ctrl)
 		histRepo := NewMockhistoryRepository(ctrl)
+		outboxRepo := NewMockoutboxRepository(ctrl)
 		txMgr := NewMocktxManager(ctrl)
 		checks := NewMockpositionChecks(ctrl)
 
@@ -155,6 +161,7 @@ func TestFinishUsecase_Execute(t *testing.T) {
 		txErr := errors.New("commit failed")
 		tripRepo.EXPECT().UpdateTrip(gomock.Any(), gomock.Any()).Return(nil)
 		histRepo.EXPECT().AddStatusHistory(gomock.Any(), tripID, gomock.Any(), string(model.StatusCompleted), nil, gomock.Any()).Return(nil)
+		outboxRepo.EXPECT().AddCompleted(gomock.Any(), gomock.Any()).Return(nil)
 		txMgr.EXPECT().Do(gomock.Any(), gomock.Any()).DoAndReturn(
 			func(ctx context.Context, fn func(context.Context) error) error {
 				if err := fn(ctx); err != nil {
@@ -164,7 +171,7 @@ func TestFinishUsecase_Execute(t *testing.T) {
 			},
 		)
 
-		uc := finish.New(tripRepo, histRepo, txMgr, checks, nil, nil)
+		uc := finish.New(tripRepo, histRepo, outboxRepo, txMgr, checks, nil, nil)
 		_, err := uc.Execute(context.Background(), tripID)
 
 		if !errors.Is(err, txErr) {

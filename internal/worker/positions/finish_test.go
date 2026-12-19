@@ -19,6 +19,7 @@ import (
 	finishhttp "github.com/keyra88/tripgo/internal/http/trip/finish"
 	"github.com/keyra88/tripgo/internal/infra/postgres/transaction"
 	"github.com/keyra88/tripgo/internal/model"
+	repooutbox "github.com/keyra88/tripgo/internal/repository/outbox"
 	repotrip "github.com/keyra88/tripgo/internal/repository/trip"
 	finishuc "github.com/keyra88/tripgo/internal/usecase/trip/finish"
 )
@@ -26,7 +27,7 @@ import (
 func TestHTTPFinishCancelsQueuedPositionRequest(t *testing.T) {
 	f := newPoolFixture(t, 1, 1)
 	first, queued := staleTrip(), staleTrip()
-	repo, tx := newFinishTestRepository(t, queued)
+	repo, outboxRepo, tx := newFinishTestRepository(t, queued)
 
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -54,7 +55,7 @@ func TestHTTPFinishCancelsQueuedPositionRequest(t *testing.T) {
 	f.pool.check(t.Context())
 	require.Len(t, f.pool.jobs, 1)
 
-	handler := finishhttp.New(finishuc.New(repo, repo, tx, f.pool, nil, nil), nil)
+	handler := finishhttp.New(finishuc.New(repo, repo, outboxRepo, tx, f.pool, nil, nil), nil)
 	resp := httptest.NewRecorder()
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/trips/"+queued.TripID.String()+"/finish", nil)
 	handler.Handle(resp, req, queued.TripID)
@@ -71,7 +72,7 @@ func TestHTTPFinishCancelsQueuedPositionRequest(t *testing.T) {
 	require.EqualValues(t, 1, counts["cancelled"])
 }
 
-func newFinishTestRepository(t *testing.T, queued model.StaleTrip) (*repotrip.Repository, transaction.TxManager) {
+func newFinishTestRepository(t *testing.T, queued model.StaleTrip) (*repotrip.Repository, *repooutbox.Repository, transaction.TxManager) {
 	t.Helper()
 	_ = godotenv.Load("../../../.env")
 	dbURL := os.Getenv("DATABASE_URL")
@@ -92,8 +93,10 @@ func newFinishTestRepository(t *testing.T, queued model.StaleTrip) (*repotrip.Re
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), queryTimeout)
 		defer cancel()
-		_, err := db.Exec(ctx, "DELETE FROM trips WHERE id = $1", queued.TripID)
+		_, err := db.Exec(ctx, "DELETE FROM outbox_events WHERE aggregate_id = $1", queued.TripID)
+		require.NoError(t, err)
+		_, err = db.Exec(ctx, "DELETE FROM trips WHERE id = $1", queued.TripID)
 		require.NoError(t, err)
 	})
-	return repo, transaction.New(db, queryTimeout)
+	return repo, repooutbox.New(db, queryTimeout), transaction.New(db, queryTimeout)
 }

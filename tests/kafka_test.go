@@ -37,15 +37,16 @@ import (
 )
 
 const (
-	tripServiceName = "tripgo.trip.v1.TripService"
-	traceID         = "4bf92f3577b34da6a3ce929d0e0e4736"
+	tripServiceName   = "tripgo.trip.v1.TripService"
+	ephemeralHTTPAddr = "127.0.0.1:0"
+	traceID           = "4bf92f3577b34da6a3ce929d0e0e4736"
 )
 
 func TestKafkaTripLifecycle(t *testing.T) {
 	cfg, err := config.Load()
 	require.NoError(t, err)
 	cfg.GRPCAddr = loopbackAddress(t)
-	cfg.HTTPAddr = "127.0.0.1:0"
+	cfg.HTTPAddr = ephemeralHTTPAddr
 	suffix := ".test." + uuid.NewString()
 	cfg.Kafka.EventsTopic += suffix
 	cfg.Kafka.CommandsTopic += suffix
@@ -142,24 +143,83 @@ func TestKafkaTripLifecycle(t *testing.T) {
 func TestHTTPFinishWhenKafkaUnavailable(t *testing.T) {
 	cfg, err := config.Load()
 	require.NoError(t, err)
-	cfg.Kafka.Brokers = []string{loopbackAddress(t)}
+	cfg.GRPCAddr = loopbackAddress(t)
+	cfg.HTTPAddr = ephemeralHTTPAddr
+	cfg.Kafka.EventsTopic += ".recovery." + uuid.NewString()
 	cfg.Kafka.RequestTimeout = time.Second
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	cfg.Resilience.OutboxPollInterval = 10 * time.Millisecond
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	cnt := newTestService(t, ctx, cfg)
+	client, err := kgo.NewClient(kgo.SeedBrokers(cfg.Kafka.Brokers...), kgo.ConsumeTopics(cfg.Kafka.EventsTopic), kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()))
+	require.NoError(t, err)
+	t.Cleanup(client.Close)
+	admin := kadm.NewClient(client)
+	createTestTopic(t, ctx, admin, cfg.Kafka.EventsTopic, 1)
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
+		defer cancel()
+		_, err := admin.DeleteTopics(cleanup, cfg.Kafka.EventsTopic)
+		require.NoError(t, err)
+	})
 
+	brokenCfg := *cfg
+	brokenCfg.Kafka.Brokers = []string{loopbackAddress(t)}
+	broken, err := container.New(ctx, &brokenCfg)
+	require.NoError(t, err)
+	stopped := false
+	t.Cleanup(func() {
+		if !stopped {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Second)
+			defer cancel()
+			require.NoError(t, broken.Shutdown(cleanup))
+		}
+	})
+	cleanDB(t, broken.Pool)
+	broken.Start(t.Context())
 	body, err := json.Marshal(api.CreateTripJSONRequestBody{UserId: uuid.New(), DriverId: uuid.New()})
 	require.NoError(t, err)
-	create := positionRequest(cnt.Server.Handler, http.MethodPost, "/api/v1/trips", body)
+	create := positionRequest(broken.Server.Handler, http.MethodPost, "/api/v1/trips", body)
 	require.Equal(t, http.StatusCreated, create.Code, create.Body.String())
 	path := create.Header().Get("Location")
-	finish := positionRequest(cnt.Server.Handler, http.MethodPost, path+"/finish", nil)
+	finish := positionRequest(broken.Server.Handler, http.MethodPost, path+"/finish", nil)
 	require.Equal(t, http.StatusOK, finish.Code, finish.Body.String())
-	get := positionRequest(cnt.Server.Handler, http.MethodGet, path, nil)
+	get := positionRequest(broken.Server.Handler, http.MethodGet, path, nil)
 	require.Equal(t, http.StatusOK, get.Code)
 	var trip api.Trip
 	require.NoError(t, json.Unmarshal(get.Body.Bytes(), &trip))
 	require.Equal(t, api.Completed, trip.Status)
+	var eventID uuid.UUID
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		var attempts int
+		var published *time.Time
+		var last *string
+		require.NoError(c, broken.Pool.QueryRow(ctx, "SELECT id,attempts,published_at,last_error FROM outbox_events WHERE aggregate_id=$1", trip.Id).Scan(&eventID, &attempts, &published, &last))
+		require.Positive(c, attempts)
+		require.Nil(c, published)
+		require.NotNil(c, last)
+	}, 8*time.Second, 50*time.Millisecond)
+	cleanup, stop := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Second)
+	require.NoError(t, broken.Shutdown(cleanup))
+	stop()
+	stopped = true
+
+	cfg.GRPCAddr = loopbackAddress(t)
+	restored, err := container.New(ctx, cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Second)
+		defer cancel()
+		require.NoError(t, restored.Shutdown(cleanup))
+	})
+	restored.Start(t.Context())
+	record := pollTopicRecords(t, ctx, client, cfg.Kafka.EventsTopic, 1)[0]
+	require.Equal(t, eventID.String(), kafkaHeaders(record)["event_id"])
+	require.Equal(t, trip.Id.String(), string(record.Key))
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		var published *time.Time
+		require.NoError(c, restored.Pool.QueryRow(ctx, "SELECT published_at FROM outbox_events WHERE id=$1", eventID).Scan(&published))
+		require.NotNil(c, published)
+	}, 5*time.Second, 50*time.Millisecond)
 }
 
 func exerciseTripRPCs(t *testing.T, ctx context.Context, client tripv1.TripServiceClient, handler http.Handler, id uuid.UUID) *tripv1.Trip {

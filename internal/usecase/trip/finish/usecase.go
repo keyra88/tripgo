@@ -15,6 +15,7 @@ import (
 type Usecase struct {
 	tripRepo  tripRepository
 	histRepo  historyRepository
+	outbox    outboxRepository
 	txManager txManager
 	checks    positionChecks
 	metrics   metricsRecorder
@@ -24,6 +25,7 @@ type Usecase struct {
 func New(
 	tripRepo tripRepository,
 	histRepo historyRepository,
+	outbox outboxRepository,
 	txManager txManager,
 	checks positionChecks,
 	metrics metricsRecorder,
@@ -32,6 +34,7 @@ func New(
 	return &Usecase{
 		tripRepo:  tripRepo,
 		histRepo:  histRepo,
+		outbox:    outbox,
 		txManager: txManager,
 		checks:    checks,
 		metrics:   metrics,
@@ -61,6 +64,9 @@ func (uc *Usecase) Execute(ctx context.Context, id uuid.UUID) (*model.Trip, erro
 		}
 		if err := uc.histRepo.AddStatusHistory(txCtx, trip.ID, &fromStatus, string(model.StatusCompleted), nil, now); err != nil {
 			return fmt.Errorf("add status history: %w", err)
+		}
+		if err := uc.outbox.AddCompleted(txCtx, trip); err != nil {
+			return fmt.Errorf("enqueue trip completion: %w", err)
 		}
 		return nil
 	})

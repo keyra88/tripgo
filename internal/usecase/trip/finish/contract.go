@@ -20,6 +20,10 @@ type (
 		AddStatusHistory(ctx context.Context, tripID uuid.UUID, fromStatus *string, toStatus string, reason *string, changedAt time.Time) error
 	}
 
+	outboxRepository interface {
+		AddCompleted(ctx context.Context, trip *model.Trip) error
+	}
+
 	txManager interface {
 		Do(ctx context.Context, fn func(ctx context.Context) error) error
 	}

@@ -110,6 +110,44 @@ func (mr *MockhistoryRepositoryMockRecorder) AddStatusHistory(ctx, tripID, fromS
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddStatusHistory", reflect.TypeOf((*MockhistoryRepository)(nil).AddStatusHistory), ctx, tripID, fromStatus, toStatus, reason, changedAt)
 }
 
+// MockoutboxRepository is a mock of outboxRepository interface.
+type MockoutboxRepository struct {
+	ctrl     *gomock.Controller
+	recorder *MockoutboxRepositoryMockRecorder
+	isgomock struct{}
+}
+
+// MockoutboxRepositoryMockRecorder is the mock recorder for MockoutboxRepository.
+type MockoutboxRepositoryMockRecorder struct {
+	mock *MockoutboxRepository
+}
+
+// NewMockoutboxRepository creates a new mock instance.
+func NewMockoutboxRepository(ctrl *gomock.Controller) *MockoutboxRepository {
+	mock := &MockoutboxRepository{ctrl: ctrl}
+	mock.recorder = &MockoutboxRepositoryMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockoutboxRepository) EXPECT() *MockoutboxRepositoryMockRecorder {
+	return m.recorder
+}
+
+// AddCompleted mocks base method.
+func (m *MockoutboxRepository) AddCompleted(ctx context.Context, trip *model.Trip) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AddCompleted", ctx, trip)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// AddCompleted indicates an expected call of AddCompleted.
+func (mr *MockoutboxRepositoryMockRecorder) AddCompleted(ctx, trip any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddCompleted", reflect.TypeOf((*MockoutboxRepository)(nil).AddCompleted), ctx, trip)
+}
+
 // MocktxManager is a mock of txManager interface.
 type MocktxManager struct {
 	ctrl     *gomock.Controller
