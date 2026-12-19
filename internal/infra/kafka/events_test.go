@@ -1,7 +1,6 @@
 package kafka
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +21,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/keyra88/tripgo/internal/infra/resilience"
 	"github.com/keyra88/tripgo/internal/model"
 )
 
@@ -32,7 +32,6 @@ func TestCompletionEvent(t *testing.T) {
 		StartedAt: now.Add(-time.Hour), FinishedAt: &now,
 	}
 
-	var logged bytes.Buffer
 	sink := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(sink))
 	metric, err := mp.Meter("test").Int64Counter("tripgo.events.published")
@@ -43,33 +42,33 @@ func TestCompletionEvent(t *testing.T) {
 	producer := NewEvents(func(_ context.Context, record *kgo.Record) error {
 		got = record
 		return nil
-	}, "trip.events.v1", metric, slog.New(slog.NewJSONHandler(&logged, nil)))
+	}, "trip.events.v1", metric)
 
 	ctx := t.Context()
-	producer.PublishCompleted(ctx, trip)
+	eventRecord, err := model.NewTripCompletedEvent(trip)
+	require.NoError(t, err)
+	require.NoError(t, producer.Publish(ctx, eventRecord))
 	require.NotNil(t, got)
 	require.Equal(t, "trip.events.v1", got.Topic)
 	require.Equal(t, trip.ID.String(), string(got.Key))
 
-	var event tripCompletedEvent
+	var event model.TripCompletedEvent
 	require.NoError(t, json.Unmarshal(got.Value, &event))
 	require.NotEqual(t, uuid.Nil, event.EventID)
 	require.Equal(t, trip.ID, event.TripID)
 	require.Equal(t, trip.UserID, event.UserID)
 	require.Equal(t, trip.DriverID, event.DriverID)
 	require.Equal(t, trip.Price, event.Price)
-	require.Equal(t, tripCompleted, event.EventType)
+	require.Equal(t, model.TripCompletedEventType, event.EventType)
 	require.Equal(t, trip.StartedAt.UTC(), event.StartedAt)
 	require.Equal(t, now.UTC(), event.FinishedAt)
 	require.Equal(t, time.UTC, event.OccurredAt.Location())
-	require.Equal(t, tripCompleted, headerCarrier{&got.Headers}.Get("event_type"))
+	require.Equal(t, model.TripCompletedEventType, headerCarrier{&got.Headers}.Get("event_type"))
 	require.Equal(t, event.EventID.String(), headerCarrier{&got.Headers}.Get("event_id"))
 	require.Equal(t, "application/json", headerCarrier{&got.Headers}.Get("content-type"))
 
 	producer.publish = func(context.Context, *kgo.Record) error { return publishErr }
-	producer.PublishCompleted(ctx, trip)
-	require.Contains(t, logged.String(), `"level":"ERROR"`)
-	require.Contains(t, logged.String(), publishErr.Error())
+	require.ErrorIs(t, producer.Publish(ctx, eventRecord), publishErr)
 	var metrics metricdata.ResourceMetrics
 	require.NoError(t, sink.Collect(ctx, &metrics))
 	require.Len(t, metrics.ScopeMetrics, 1)
@@ -77,7 +76,7 @@ func TestCompletionEvent(t *testing.T) {
 	results := make(map[string]int64)
 	for _, point := range sum.DataPoints {
 		kind, _ := point.Attributes.Value(attribute.Key("event_type"))
-		require.Equal(t, tripCompleted, kind.AsString())
+		require.Equal(t, model.TripCompletedEventType, kind.AsString())
 		result, _ := point.Attributes.Value(attribute.Key("result"))
 		results[result.AsString()] = point.Value
 	}
@@ -100,20 +99,24 @@ func TestTraceContextAcrossKafkaRecord(t *testing.T) {
 	tracer := tp.Tracer("test")
 	duration, err := noop.NewMeterProvider().Meter("test").Float64Histogram("messaging.publish.duration")
 	require.NoError(t, err)
+	retry, err := resilience.NewRetry(resilience.Policy{MaxAttempts: 1, Initial: time.Millisecond, Max: time.Millisecond, Multiplier: 2}, noop.NewMeterProvider().Meter("test"), slog.Default())
+	require.NoError(t, err)
+	var sent *kgo.Record
 	writer := &Writer{
 		produce: func(ctx context.Context, record *kgo.Record, promise func(*kgo.Record, error)) {
 			_, ok := ctx.Deadline()
 			require.True(t, ok)
+			sent = record
 			promise(record, nil)
 		},
-		tracer: tracer, propagator: propagator, duration: duration, timeout: time.Second,
+		tracer: tracer, propagator: propagator, duration: duration, timeout: time.Second, attemptTimeout: time.Second, retry: retry,
 	}
 	record := &kgo.Record{Topic: "trip.commands.v1"}
 	ctx, parent := tracer.Start(t.Context(), "send command")
 	require.NoError(t, writer.Publish(ctx, record))
 	parent.End()
 
-	_, consumer := ConsumeSpan(t.Context(), record)
+	_, consumer := ConsumeSpan(t.Context(), sent)
 	consumer.End()
 	spans := recorder.Ended()
 	require.Len(t, spans, 3)
@@ -124,5 +127,5 @@ func TestTraceContextAcrossKafkaRecord(t *testing.T) {
 	require.Equal(t, spans[0].SpanContext().TraceID(), spans[2].SpanContext().TraceID())
 	require.Equal(t, spans[0].SpanContext().SpanID(), spans[2].Parent().SpanID())
 	require.Contains(t, spans[0].Attributes(), attribute.String(destination, record.Topic))
-	require.NotEmpty(t, headerCarrier{&record.Headers}.Get("traceparent"))
+	require.NotEmpty(t, headerCarrier{&sent.Headers}.Get("traceparent"))
 }

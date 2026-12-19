@@ -44,7 +44,7 @@ func cleanDB(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, err := pool.Exec(ctx, "TRUNCATE TABLE trip_status_history, idempotency_keys, trips CASCADE;")
+	_, err := pool.Exec(ctx, "TRUNCATE TABLE outbox_events, trip_status_history, idempotency_keys, trips CASCADE;")
 	if err != nil {
 		t.Fatalf("failed to clean test database: %v", err)
 	}

@@ -30,7 +30,7 @@ func TestWatchTripPositionsAcrossTransports(t *testing.T) {
 	cfg, err := config.Load()
 	require.NoError(t, err)
 	cfg.GRPCAddr = loopbackAddress(t)
-	cfg.HTTPAddr = "127.0.0.1:0"
+	cfg.HTTPAddr = ephemeralHTTPAddr
 
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()

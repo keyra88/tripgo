@@ -33,6 +33,10 @@ func (h *Hub) WithSavedPositions(save SavePosition) SavePosition {
 
 type FinishTrip func(context.Context, uuid.UUID) (*model.Trip, error)
 
+func (finish FinishTrip) Execute(ctx context.Context, id uuid.UUID) (*model.Trip, error) {
+	return finish(ctx, id)
+}
+
 func (h *Hub) WithFinishedTrips(finish FinishTrip) FinishTrip {
 	return func(ctx context.Context, id uuid.UUID) (*model.Trip, error) {
 		unlock, err := h.lockWrites(ctx, id)

@@ -2,10 +2,14 @@ package kafka
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -13,28 +17,47 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/keyra88/tripgo/internal/infra/resilience"
 )
 
 const destination = "messaging.destination.name"
 
 type Writer struct {
-	produce    func(context.Context, *kgo.Record, func(*kgo.Record, error))
-	duration   metric.Float64Histogram
-	timeout    time.Duration
-	tracer     trace.Tracer
-	propagator propagation.TextMapPropagator
+	produce        func(context.Context, *kgo.Record, func(*kgo.Record, error))
+	duration       metric.Float64Histogram
+	timeout        time.Duration
+	attemptTimeout time.Duration
+	retry          *resilience.Retry
+	tracer         trace.Tracer
+	propagator     propagation.TextMapPropagator
 }
 
-func NewWriter(client *kgo.Client, timeout time.Duration, duration metric.Float64Histogram) *Writer {
+func NewWriter(client *kgo.Client, timeout, attemptTimeout time.Duration, retry *resilience.Retry, duration metric.Float64Histogram) *Writer {
 	return &Writer{
 		produce:  client.Produce,
-		duration: duration, timeout: timeout,
+		duration: duration, timeout: timeout, attemptTimeout: attemptTimeout, retry: retry,
 		tracer: otel.Tracer("tripgo"), propagator: otel.GetTextMapPropagator(),
 	}
 }
 
 func (w *Writer) Publish(ctx context.Context, record *kgo.Record) error {
 	ctx, cancel := context.WithTimeout(ctx, w.timeout)
+	defer cancel()
+	return w.retry.Do(ctx, "kafka.publish", func(ctx context.Context) (resilience.Decision, error) {
+		copy := &kgo.Record{Topic: record.Topic, Key: record.Key, Value: record.Value, Headers: slices.Clone(record.Headers), Timestamp: record.Timestamp}
+		err := w.publishAttempt(ctx, copy)
+		return resilience.Decision{Retry: kafkaRetryable(err)}, err
+	})
+}
+
+func kafkaRetryable(err error) bool {
+	var network net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, kgo.ErrRecordTimeout) || errors.Is(err, kgo.ErrRecordRetries) || kerr.IsRetriable(err) || (errors.As(err, &network) && network.Timeout())
+}
+
+func (w *Writer) publishAttempt(ctx context.Context, record *kgo.Record) error {
+	ctx, cancel := context.WithTimeout(ctx, w.attemptTimeout)
 	defer cancel()
 	topic := attribute.String(destination, record.Topic)
 	ctx, span := w.tracer.Start(ctx, "publish", trace.WithSpanKind(trace.SpanKindProducer),

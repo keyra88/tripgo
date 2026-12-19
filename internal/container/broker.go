@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -12,6 +13,7 @@ import (
 	"github.com/keyra88/tripgo/internal/config"
 	"github.com/keyra88/tripgo/internal/consumer/tripcommands"
 	"github.com/keyra88/tripgo/internal/infra/kafka"
+	"github.com/keyra88/tripgo/internal/infra/resilience"
 	"github.com/keyra88/tripgo/internal/infra/telemetry"
 	"github.com/keyra88/tripgo/internal/usecase/trip/create"
 )
@@ -27,7 +29,7 @@ type broker struct {
 }
 
 func newBroker(
-	cfg config.KafkaConfig, meter metric.Meter, metrics telemetry.TransportMetrics,
+	cfg config.KafkaConfig, attemptTimeout time.Duration, retry *resilience.Retry, meter metric.Meter, metrics telemetry.TransportMetrics,
 	commands *create.CommandUsecase, logger *slog.Logger,
 ) (_ *broker, err error) {
 	b := &broker{}
@@ -39,8 +41,8 @@ func newBroker(
 
 	b.producer, err = kgo.NewClient(kgo.SeedBrokers(cfg.Brokers...),
 		kgo.RequestTimeoutOverhead(cfg.RequestTimeout),
-		kgo.RecordDeliveryTimeout(cfg.RequestTimeout),
-		kgo.ProduceRequestTimeout(cfg.RequestTimeout),
+		kgo.RecordDeliveryTimeout(max(attemptTimeout, time.Second)),
+		kgo.ProduceRequestTimeout(max(attemptTimeout, 100*time.Millisecond)),
 		kgo.RecordPartitioner(kgo.StickyKeyPartitioner(nil)),
 	)
 	if err != nil {
@@ -59,10 +61,10 @@ func newBroker(
 		return nil, fmt.Errorf("register Kafka lag metric: %w", err)
 	}
 
-	writer := kafka.NewWriter(b.producer, cfg.RequestTimeout, metrics.PublishDuration)
+	writer := kafka.NewWriter(b.producer, cfg.RequestTimeout, attemptTimeout, retry, metrics.PublishDuration)
 	handler := tripcommands.New(commands.Execute, writer.Publish, cfg.DLQTopic, metrics.CommandsConsumed, logger)
 	b.consumer = kafka.NewConsumer(b.consumerClient, handler.Handle, cfg.Workers, cfg.RequestTimeout, logger)
-	b.events = kafka.NewEvents(writer.Publish, cfg.EventsTopic, metrics.EventsPublished, logger)
+	b.events = kafka.NewEvents(writer.Publish, cfg.EventsTopic, metrics.EventsPublished)
 	return b, nil
 }
 

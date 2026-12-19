@@ -42,7 +42,7 @@ test:
 	@go tool cover -func=coverage.out
 
 test-integration:
-	go test -v -race -p 1 -tags=integration ./internal/repository/trip/... ./internal/worker/positions ./tests/...
+	go test -v -race -p 1 -tags=integration ./internal/gateway/push ./internal/repository/trip/... ./internal/worker/positions ./internal/worker/outbox ./tests/...
 
 lint:
 	golangci-lint run
